@@ -1,0 +1,10 @@
+name: genesis3d-infrastructure
+description: Complete AWS infrastructure for Genesis3D 3-tier web application
+runtime:
+  name: nodejs
+  options:
+    packagemanager: npm
+config:
+  pulumi:tags:
+    value:
+      pulumi:template: typescript

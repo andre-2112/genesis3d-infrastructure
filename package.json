@@ -1,0 +1,24 @@
+{
+    "name": "genesis3d-infrastructure",
+    "version": "1.0.0",
+    "description": "Complete AWS infrastructure for Genesis3D 3-tier web application",
+    "main": "index.ts",
+    "scripts": {
+        "build": "tsc",
+        "deploy": "pulumi up",
+        "destroy": "pulumi destroy",
+        "preview": "pulumi preview"
+    },
+    "keywords": ["pulumi", "aws", "infrastructure", "iac", "typescript"],
+    "author": "Genesis3D Team",
+    "license": "MIT",
+    "devDependencies": {
+        "@types/node": "^18",
+        "typescript": "^5.0.0"
+    },
+    "dependencies": {
+        "@pulumi/aws": "^7.7.0",
+        "@pulumi/awsx": "^3.0.0",
+        "@pulumi/pulumi": "^3.113.0"
+    }
+}
