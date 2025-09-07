@@ -1,0 +1,112 @@
+graph TD
+    %% Internet and Users
+    Internet[Internet Users] --> Route53[Route 53<br/>genesis3d.org]
+    Route53 --> PublicALB[Public ALB<br/>Internet-facing<br/>HTTPS/HTTP]
+    
+    %% Public Tier - Node.js Frontend
+    PublicALB --> NodeJS1[Node.js Container 1<br/>Public Subnet AZ-a<br/>Port 3000]
+    PublicALB --> NodeJS2[Node.js Container 2<br/>Public Subnet AZ-b<br/>Port 3000]
+    
+    %% Internal Communication
+    NodeJS1 --> InternalALB[Internal ALB<br/>Private Network<br/>HTTP Port 80]
+    NodeJS2 --> InternalALB
+    
+    %% Private Tier - FastAPI Backend
+    InternalALB --> FastAPI1[FastAPI Container 1<br/>Private Subnet AZ-a<br/>Port 8000]
+    InternalALB --> FastAPI2[FastAPI Container 2<br/>Private Subnet AZ-b<br/>Port 8000]
+    
+    %% Database Tier
+    FastAPI1 --> DBPrimary[PostgreSQL Primary<br/>Multi-AZ<br/>DB Subnet AZ-a<br/>Port 5432]
+    FastAPI2 --> DBPrimary
+    FastAPI1 --> DBReplica[PostgreSQL Read Replica<br/>DB Subnet AZ-b<br/>Port 5432]
+    FastAPI2 --> DBReplica
+    
+    %% Network Infrastructure
+    subgraph VPC ["VPC 10.0.0.0/16"]
+        direction TB
+        
+        subgraph AZ1 ["Availability Zone us-east-1a"]
+            subgraph PublicSubnet1 ["Public Subnet<br/>10.0.1.0/24"]
+                NodeJS1
+                NATGateway[NAT Gateway<br/>+ Elastic IP]
+            end
+            
+            subgraph PrivateSubnet1 ["Private Subnet<br/>10.0.3.0/24"]
+                FastAPI1
+            end
+            
+            subgraph DBSubnet1 ["DB Subnet<br/>10.0.5.0/24"]
+                DBPrimary
+            end
+        end
+        
+        subgraph AZ2 ["Availability Zone us-east-1b"]
+            subgraph PublicSubnet2 ["Public Subnet<br/>10.0.2.0/24"]
+                NodeJS2
+            end
+            
+            subgraph PrivateSubnet2 ["Private Subnet<br/>10.0.4.0/24"]
+                FastAPI2
+            end
+            
+            subgraph DBSubnet2 ["DB Subnet<br/>10.0.6.0/24"]
+                DBReplica
+            end
+        end
+        
+        %% Gateways
+        IGW[Internet Gateway]
+        IGW --> PublicSubnet1
+        IGW --> PublicSubnet2
+        
+        NATGateway --> PrivateSubnet1
+        NATGateway --> PrivateSubnet2
+    end
+    
+    %% ECS Cluster
+    subgraph ECS ["ECS Fargate Cluster<br/>genesis3d-cluster"]
+        TaskDef1[FastAPI Task Definition<br/>512 CPU / 1024 MB]
+        TaskDef2[Node.js Task Definition<br/>512 CPU / 1024 MB]
+        
+        Service1[FastAPI Service<br/>Desired Count: 2]
+        Service2[Node.js Service<br/>Desired Count: 2]
+        
+        TaskDef1 --> Service1
+        TaskDef2 --> Service2
+    end
+    
+    %% Security Groups
+    subgraph Security ["Security Groups"]
+        ALBSG[Public ALB SG<br/>HTTP/HTTPS from Internet]
+        NodeSG[Node.js SG<br/>Port 3000 from ALB]
+        InternalALBSG[Internal ALB SG<br/>HTTP from Node.js]
+        FastAPISG[FastAPI SG<br/>Port 8000 from ALB]
+        DBSG[Database SG<br/>Port 5432 from FastAPI]
+    end
+    
+    %% Monitoring and Logging
+    subgraph Monitoring ["Monitoring & Logging"]
+        CWLogs[CloudWatch Logs<br/>14-day retention]
+        ContainerInsights[Container Insights<br/>ECS Metrics]
+        PerformanceInsights[Performance Insights<br/>RDS Monitoring]
+    end
+    
+    %% SSL Certificate
+    subgraph SSL ["SSL/TLS"]
+        ACM[ACM Certificate<br/>*.genesis3d.org<br/>DNS Validation]
+    end
+    
+    %% Styling
+    classDef public fill:#e1f5fe,stroke:#01579b,stroke-width:2px
+    classDef private fill:#f3e5f5,stroke:#4a148c,stroke-width:2px
+    classDef database fill:#e8f5e8,stroke:#1b5e20,stroke-width:2px
+    classDef monitoring fill:#fff3e0,stroke:#e65100,stroke-width:2px
+    classDef security fill:#ffebee,stroke:#c62828,stroke-width:2px
+    classDef network fill:#f1f8e9,stroke:#33691e,stroke-width:2px
+    
+    class Internet,Route53,PublicALB,NodeJS1,NodeJS2,IGW public
+    class InternalALB,FastAPI1,FastAPI2,NATGateway private
+    class DBPrimary,DBReplica database
+    class CWLogs,ContainerInsights,PerformanceInsights monitoring
+    class ALBSG,NodeSG,InternalALBSG,FastAPISG,DBSG security
+    class VPC network
