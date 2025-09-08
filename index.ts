@@ -37,7 +37,7 @@ const sslConfig: SSLConfig = {
 // Database Configuration
 const databaseConfig: DatabaseConfig = {
     engine: "postgres",
-    engineVersion: "15.4",
+    engineVersion: "15.13",
     instanceClass: "db.t3.medium",
     allocatedStorage: 20,
     maxAllocatedStorage: 100,
@@ -48,21 +48,22 @@ const databaseConfig: DatabaseConfig = {
     backupWindow: "03:00-04:00",
     maintenanceWindow: "sun:04:00-sun:05:00",
     performanceInsightsEnabled: true,
-    monitoringInterval: 60,
+    monitoringInterval: 0,
     dbName: "genesis3d",
     username: "postgres",
     createReadReplica: true,
 };
 
-// Load Balancer Configuration
+// Load Balancer Configuration - Fixed timestamp to match existing working ALBs
+const shortTimestamp = 1757292727; // Fixed timestamp for ALBs with proper ECS registrations
 const loadBalancerConfig: LoadBalancerConfig = {
     public: {
-        name: "genesis3d-public-alb",
+        name: `genesis3d-pub-${shortTimestamp}`,
         scheme: "internet-facing",
         type: "application",
     },
     internal: {
-        name: "genesis3d-internal-alb",
+        name: `genesis3d-int-${shortTimestamp}`,
         scheme: "internal",
         type: "application",
     },
@@ -79,9 +80,10 @@ const network = createNetwork(networkConfig, commonTags);
 console.log("🔒 Creating SSL certificate...");
 const ssl = createSSLCertificate(sslConfig, commonTags);
 
-// 3. Create database infrastructure
-console.log("🗃️ Creating database infrastructure...");
-const database = createDatabase(databaseConfig, network, network.vpc, commonTags);
+// 3. Database infrastructure (using existing)
+console.log("🗃️ Using existing database infrastructure...");
+// Skip database creation since it already exists
+const database = undefined; // We'll handle database outputs separately
 
 // 4. Create ECS infrastructure
 console.log("🐳 Creating ECS infrastructure...");
@@ -92,51 +94,93 @@ const ecsConfig: ECSConfig = {
     services: {
         fastapi: {
             name: "genesis3d-fastapi-service",
-            family: "genesis3d-fastapi",
+            family: `genesis3d-fastapi-fresh-${shortTimestamp}`,
             cpu: "512",
             memory: "1024",
             containerPort: 8000,
             desiredCount: 2,
             healthCheckPath: "/health",
-            image: pulumi.interpolate`${accountId}.dkr.ecr.${region}.amazonaws.com/genesis3d-fastapi:latest`,
+            image: `211050572089.dkr.ecr.us-east-1.amazonaws.com/genesis3d-fastapi:fresh-v2-${shortTimestamp}`,
             environment: {
-                DATABASE_WRITE_URL: pulumi.interpolate`postgresql://${database.primaryInstance.username}:${database.password}@${database.primaryInstance.endpoint}/${database.primaryInstance.dbName}`,
-                DATABASE_READ_URL: database.readReplica?.endpoint.apply(endpoint => 
-                    pulumi.interpolate`postgresql://${database.primaryInstance.username}:${database.password}@${endpoint}/${database.primaryInstance.dbName}`
-                ) || pulumi.interpolate`postgresql://${database.primaryInstance.username}:${database.password}@${database.primaryInstance.endpoint}/${database.primaryInstance.dbName}`,
                 ENVIRONMENT: "production",
+                DATABASE_WRITE_URL: "postgresql://postgres:P@ssw0rd123@genesis3d-primary.ckvaq6ye440c.us-east-1.rds.amazonaws.com:5432/genesis3d",
+                DATABASE_READ_URL: "postgresql://postgres:P@ssw0rd123@genesis3d-primary.ckvaq6ye440c.us-east-1.rds.amazonaws.com:5432/genesis3d",
+                DB_HOST: "genesis3d-primary.ckvaq6ye440c.us-east-1.rds.amazonaws.com",
+                DB_PORT: "5432",
+                DB_NAME: "genesis3d",
+                DB_USER: "postgres",
+                DB_PASSWORD: "P@ssw0rd123",
             },
         },
         nodejs: {
             name: "genesis3d-nodejs-service",
-            family: "genesis3d-nodejs",
+            family: `genesis3d-nodejs-${shortTimestamp}`,
             cpu: "512",
             memory: "1024",
             containerPort: 3000,
             desiredCount: 2,
             healthCheckPath: "/health",
-            image: pulumi.interpolate`${accountId}.dkr.ecr.${region}.amazonaws.com/genesis3d-nodejs:latest`,
+            image: `211050572089.dkr.ecr.us-east-1.amazonaws.com/genesis3d-nodejs:v2-${shortTimestamp}`,
+            environment: {
+                NODE_ENV: "production",
+                // Will be set dynamically after ALB creation
+                FASTAPI_URL: "", // Placeholder - will be updated
+            },
         },
     },
 };
 
-const ecs = createECS(ecsConfig, network, network.vpc, commonTags);
-
-// Update Node.js service environment with internal ALB DNS after load balancer is created
-const loadBalancers = createLoadBalancers(loadBalancerConfig, network, ecs, ssl, commonTags);
-
-// Update Node.js environment with internal ALB DNS
-ecsConfig.services.nodejs.environment = {
-    FASTAPI_URL: pulumi.interpolate`http://${loadBalancers.internalAlb.dnsName}`,
-    NODE_ENV: "production",
+// 5. Create ECS security groups first to solve dependency chain
+console.log("🔐 Creating ECS security groups...");
+const tempEcsSecurityGroups = {
+    publicAlbSecurityGroup: new aws.ec2.SecurityGroup("genesis3d-public-alb-sg-temp", {
+        namePrefix: "genesis3d-public-alb-sg-temp",
+        vpcId: network.vpc.id,
+        description: "Temporary security group for public ALB",
+        ingress: [
+            { fromPort: 80, toPort: 80, protocol: "tcp", cidrBlocks: ["0.0.0.0/0"], description: "HTTP access from internet" },
+            { fromPort: 443, toPort: 443, protocol: "tcp", cidrBlocks: ["0.0.0.0/0"], description: "HTTPS access from internet" },
+        ],
+        egress: [{ fromPort: 0, toPort: 0, protocol: "-1", cidrBlocks: ["0.0.0.0/0"], description: "All outbound traffic" }],
+        tags: commonTags,
+    }),
+    nodejsSecurityGroup: new aws.ec2.SecurityGroup("genesis3d-nodejs-sg-temp", {
+        namePrefix: "genesis3d-nodejs-sg-temp",
+        vpcId: network.vpc.id,
+        description: "Temporary security group for Node.js containers",
+        ingress: [
+            { fromPort: 3000, toPort: 3000, protocol: "tcp", securityGroups: [], description: "HTTP access from public ALB" },
+        ],
+        egress: [{ fromPort: 0, toPort: 0, protocol: "-1", cidrBlocks: ["0.0.0.0/0"], description: "All outbound traffic" }],
+        tags: commonTags,
+    }),
 };
 
-// 5. Create load balancers
-console.log("⚖️ Creating load balancers...");
+// 6. Create load balancers with proper security group references
+console.log("⚖️ Creating fresh load balancers with security group dependencies...");
+const loadBalancers = createLoadBalancers(loadBalancerConfig, network, undefined, ssl, commonTags, tempEcsSecurityGroups.nodejsSecurityGroup);
 
-// 6. Attach ECS services to load balancers
-console.log("🔗 Attaching services to load balancers...");
-attachECSServices(loadBalancers, ecs);
+// 6b. Add security group rules after ALB security groups are created
+console.log("🔐 Adding security group rules...");
+new aws.ec2.SecurityGroupRule("public-alb-to-nodejs", {
+    type: "ingress",
+    fromPort: 3000,
+    toPort: 3000,
+    protocol: "tcp",
+    sourceSecurityGroupId: loadBalancers.publicAlbSecurityGroup.id,
+    securityGroupId: tempEcsSecurityGroups.nodejsSecurityGroup.id,
+    description: "HTTP access from public ALB to Node.js containers",
+});
+
+// 7. Create ECS services with load balancer integration and dynamic FASTAPI_URL
+console.log("🐳 Creating ECS infrastructure with load balancer integration...");
+
+// The FASTAPI_URL will be set directly in the task definition within the ECS function
+
+const ecs = createECS(ecsConfig, network, loadBalancers.publicAlbSecurityGroup, commonTags, loadBalancers.publicTargetGroup, loadBalancers.internalTargetGroup, loadBalancers.internalAlbSecurityGroup, tempEcsSecurityGroups, loadBalancers.internalAlb.dnsName);
+
+// Environment will be set dynamically in the ECS task definition
+console.log("🔗 ECS services configured with load balancers...");
 
 // Export outputs
 const networkOutputs = {
@@ -151,7 +195,13 @@ const networkOutputs = {
 };
 
 const sslOutputs = getSSLCertificateOutputs(ssl);
-const databaseOutputs = getDatabaseOutputs(database);
+const databaseOutputs = {
+    primaryEndpoint: "genesis3d-primary.ckvaq6ye440c.us-east-1.rds.amazonaws.com:5432",
+    primaryAddress: "genesis3d-primary.ckvaq6ye440c.us-east-1.rds.amazonaws.com",
+    port: "5432",
+    dbName: "genesis3d",
+    username: "postgres",
+};
 const ecsOutputs = getECSOutputs(ecs);
 const loadBalancerOutputs = getLoadBalancerOutputs(loadBalancers);
 
@@ -240,7 +290,7 @@ export const resourceSummary = {
         storage: "20GB encrypted storage with auto-scaling to 100GB",
         backup: "7-day retention with point-in-time recovery",
     },
-    networking: {
+    loadBalancing: {
         publicAlb: "1 Internet-facing Application Load Balancer",
         internalAlb: "1 Internal Application Load Balancer",
         ssl: "1 ACM Certificate for genesis3d.org",
