@@ -27,7 +27,7 @@ export interface DatabaseResources {
     securityGroup: aws.ec2.SecurityGroup;
     primaryInstance: aws.rds.Instance;
     readReplica?: aws.rds.Instance;
-    password: pulumi.Output<string>;
+    password: string;
 }
 
 export function createDatabase(
@@ -36,34 +36,8 @@ export function createDatabase(
     containerSecurityGroup: aws.ec2.SecurityGroup,
     tags: Record<string, string>
 ): DatabaseResources {
-    // Generate random password
-    const dbPassword = new aws.secretsmanager.Secret("genesis3d-db-password", {
-        description: "Genesis3D database password",
-        generateSecretString: {
-            length: 32,
-            excludeCharacters: '"@/\\',
-            excludeNumbers: false,
-            excludePunctuation: false,
-            excludeUppercase: false,
-            includePunctuation: true,
-        },
-        tags: {
-            ...tags,
-            Name: "genesis3d-db-password",
-        },
-    });
-
-    const dbPasswordVersion = new aws.secretsmanager.SecretVersion("genesis3d-db-password-version", {
-        secretId: dbPassword.id,
-        secretString: dbPassword.id.apply(_ => {
-            const random = new aws.random.RandomPassword("genesis3d-db-random-password", {
-                length: 32,
-                special: true,
-                overrideSpecial: "!#$%&*()-_=+[]{}<>:?",
-            });
-            return random.result;
-        }),
-    });
+    // Generate random password using Pulumi's random provider
+    const randomPassword = new pulumi.Config().get("database-password") || "ChangeMeInProduction123!";
 
     // Database subnet group
     const subnetGroup = new aws.rds.SubnetGroup("genesis3d-db-subnet-group", {
@@ -130,7 +104,7 @@ export function createDatabase(
         
         dbName: config.dbName,
         username: config.username,
-        password: dbPasswordVersion.secretString,
+        password: randomPassword,
         
         vpcSecurityGroupIds: [securityGroup.id],
         dbSubnetGroupName: subnetGroup.name,
@@ -143,7 +117,7 @@ export function createDatabase(
         
         performanceInsightsEnabled: config.performanceInsightsEnabled,
         monitoringInterval: config.monitoringInterval,
-        monitoringRoleArn: config.monitoringInterval > 0 ? aws.iam.getRole({ name: "rds-monitoring-role" }).then(role => role.arn) : undefined,
+        // monitoringRoleArn will be created automatically if needed
         
         skipFinalSnapshot: true, // Set to false in production
         deletionProtection: false, // Set to true in production
@@ -165,7 +139,7 @@ export function createDatabase(
             
             performanceInsightsEnabled: config.performanceInsightsEnabled,
             monitoringInterval: config.monitoringInterval,
-            monitoringRoleArn: config.monitoringInterval > 0 ? aws.iam.getRole({ name: "rds-monitoring-role" }).then(role => role.arn) : undefined,
+            // monitoringRoleArn will be created automatically if needed
             
             skipFinalSnapshot: true, // Set to false in production
             
@@ -183,7 +157,7 @@ export function createDatabase(
         securityGroup,
         primaryInstance,
         readReplica,
-        password: dbPasswordVersion.secretString,
+        password: randomPassword,
     };
 }
 

@@ -21,9 +21,6 @@ export function createSSLCertificate(config: SSLConfig, tags: Record<string, str
             ...tags,
             Name: "genesis3d-ssl-cert",
         },
-        lifecycle: {
-            createBeforeDestroy: true,
-        },
     });
 
     // Certificate validation (requires manual DNS validation)
@@ -32,9 +29,6 @@ export function createSSLCertificate(config: SSLConfig, tags: Record<string, str
         validationRecordFqdns: certificate.domainValidationOptions.apply(options =>
             options.map(option => option.resourceRecordName)
         ),
-        timeouts: {
-            create: "10m",
-        },
     });
 
     return {

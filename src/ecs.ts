@@ -43,8 +43,13 @@ export interface ECSResources {
 export function createECS(
     config: ECSConfig,
     network: NetworkResources,
-    albSecurityGroup: aws.ec2.SecurityGroup,
-    tags: Record<string, string>
+    publicAlbSecurityGroup: aws.ec2.SecurityGroup,
+    tags: Record<string, string>,
+    publicTargetGroup?: aws.lb.TargetGroup,
+    internalTargetGroup?: aws.lb.TargetGroup,
+    internalAlbSecurityGroup?: aws.ec2.SecurityGroup,
+    existingSecurityGroups?: { nodejsSecurityGroup: aws.ec2.SecurityGroup },
+    internalAlbDnsName?: pulumi.Output<string>
 ): ECSResources {
     // ECS Cluster
     const cluster = new aws.ecs.Cluster("genesis3d-cluster", {
@@ -136,7 +141,7 @@ export function createECS(
                 fromPort: config.services.fastapi.containerPort,
                 toPort: config.services.fastapi.containerPort,
                 protocol: "tcp",
-                securityGroups: [albSecurityGroup.id],
+                securityGroups: internalAlbSecurityGroup ? [internalAlbSecurityGroup.id] : [],
                 description: "HTTP access from internal ALB",
             },
         ],
@@ -155,7 +160,7 @@ export function createECS(
         },
     });
 
-    const nodejsSecurityGroup = new aws.ec2.SecurityGroup("genesis3d-nodejs-sg", {
+    const nodejsSecurityGroup = existingSecurityGroups?.nodejsSecurityGroup || new aws.ec2.SecurityGroup("genesis3d-nodejs-sg", {
         namePrefix: "genesis3d-nodejs-sg",
         vpcId: network.vpc.id,
         description: "Security group for Genesis3D Node.js containers",
@@ -164,7 +169,7 @@ export function createECS(
                 fromPort: config.services.nodejs.containerPort,
                 toPort: config.services.nodejs.containerPort,
                 protocol: "tcp",
-                securityGroups: [albSecurityGroup.id],
+                securityGroups: [publicAlbSecurityGroup.id],
                 description: "HTTP access from public ALB",
             },
         ],
@@ -221,7 +226,7 @@ export function createECS(
                     logDriver: "awslogs",
                     options: {
                         "awslogs-group": fastapiLogGroup.name,
-                        "awslogs-region": aws.config.region,
+                        "awslogs-region": "us-east-1",
                         "awslogs-stream-prefix": "ecs",
                     },
                 },
@@ -259,15 +264,22 @@ export function createECS(
                         protocol: "tcp",
                     },
                 ],
-                environment: Object.entries(config.services.nodejs.environment || {}).map(([name, value]) => ({
-                    name,
-                    value,
-                })),
+                environment: pulumi.all([internalAlbDnsName]).apply(([albDns]) => {
+                    const env = config.services.nodejs.environment || {};
+                    const envEntries = Object.entries(env).map(([name, value]) => ({ name, value }));
+                    
+                    // Add dynamic FASTAPI_URL if internal ALB DNS is available
+                    if (albDns) {
+                        envEntries.push({ name: "FASTAPI_URL", value: `http://${albDns}` });
+                    }
+                    
+                    return envEntries;
+                }),
                 logConfiguration: {
                     logDriver: "awslogs",
                     options: {
                         "awslogs-group": nodejsLogGroup.name,
-                        "awslogs-region": aws.config.region,
+                        "awslogs-region": "us-east-1",
                         "awslogs-stream-prefix": "ecs",
                     },
                 },
@@ -286,13 +298,22 @@ export function createECS(
         },
     });
 
-    // FastAPI ECS Service
+    // FastAPI ECS Service with Load Balancer
+    const fastapiLoadBalancers = internalTargetGroup ? [
+        {
+            targetGroupArn: internalTargetGroup.arn,
+            containerName: config.services.fastapi.name,
+            containerPort: config.services.fastapi.containerPort,
+        },
+    ] : undefined;
+
     const fastapiService = new aws.ecs.Service("genesis3d-fastapi-service", {
         name: config.services.fastapi.name,
         cluster: cluster.id,
         taskDefinition: fastapiTaskDefinition.arn,
         launchType: config.launchType,
         desiredCount: config.services.fastapi.desiredCount,
+        loadBalancers: fastapiLoadBalancers,
         networkConfiguration: {
             subnets: network.privateSubnets.map(subnet => subnet.id),
             securityGroups: [fastapiSecurityGroup.id],
@@ -304,13 +325,22 @@ export function createECS(
         },
     });
 
-    // Node.js ECS Service
+    // Node.js ECS Service with Load Balancer
+    const nodejsLoadBalancers = publicTargetGroup ? [
+        {
+            targetGroupArn: publicTargetGroup.arn,
+            containerName: config.services.nodejs.name,
+            containerPort: config.services.nodejs.containerPort,
+        },
+    ] : undefined;
+
     const nodejsService = new aws.ecs.Service("genesis3d-nodejs-service", {
         name: config.services.nodejs.name,
         cluster: cluster.id,
         taskDefinition: nodejsTaskDefinition.arn,
         launchType: config.launchType,
         desiredCount: config.services.nodejs.desiredCount,
+        loadBalancers: nodejsLoadBalancers,
         networkConfiguration: {
             subnets: network.publicSubnets.map(subnet => subnet.id),
             securityGroups: [nodejsSecurityGroup.id],

@@ -32,9 +32,10 @@ export interface LoadBalancerResources {
 export function createLoadBalancers(
     config: LoadBalancerConfig,
     network: NetworkResources,
-    ecs: ECSResources,
+    ecs: ECSResources | undefined,
     ssl: SSLResources,
-    tags: Record<string, string>
+    tags: Record<string, string>,
+    nodejsSecurityGroup?: aws.ec2.SecurityGroup
 ): LoadBalancerResources {
     // Public ALB Security Group
     const publicAlbSecurityGroup = new aws.ec2.SecurityGroup("genesis3d-public-alb-sg", {
@@ -77,13 +78,21 @@ export function createLoadBalancers(
         namePrefix: "genesis3d-internal-alb-sg",
         vpcId: network.vpc.id,
         description: "Security group for internal Application Load Balancer",
-        ingress: [
+        ingress: nodejsSecurityGroup ? [
             {
                 fromPort: 80,
                 toPort: 80,
                 protocol: "tcp",
-                securityGroups: [ecs.nodejsSecurityGroup.id],
+                securityGroups: [nodejsSecurityGroup.id],
                 description: "HTTP access from Node.js containers",
+            },
+        ] : [
+            {
+                fromPort: 80,
+                toPort: 80,
+                protocol: "tcp",
+                cidrBlocks: ["10.0.0.0/16"],
+                description: "HTTP access from VPC (temporary until Node.js SG available)",
             },
         ],
         egress: [
@@ -105,7 +114,7 @@ export function createLoadBalancers(
     const publicAlb = new aws.lb.LoadBalancer("genesis3d-public-alb", {
         name: config.public.name,
         loadBalancerType: config.public.type,
-        scheme: config.public.scheme,
+        internal: false,
         subnets: network.publicSubnets.map(subnet => subnet.id),
         securityGroups: [publicAlbSecurityGroup.id],
         enableDeletionProtection: false, // Set to true in production
@@ -119,7 +128,7 @@ export function createLoadBalancers(
     const internalAlb = new aws.lb.LoadBalancer("genesis3d-internal-alb", {
         name: config.internal.name,
         loadBalancerType: config.internal.type,
-        scheme: config.internal.scheme,
+        internal: true,
         subnets: network.privateSubnets.map(subnet => subnet.id),
         securityGroups: [internalAlbSecurityGroup.id],
         enableDeletionProtection: false, // Set to true in production
@@ -179,7 +188,7 @@ export function createLoadBalancers(
     // Public ALB HTTP Listener (redirects to HTTPS)
     const publicHttpListener = new aws.lb.Listener("genesis3d-public-http-listener", {
         loadBalancerArn: publicAlb.arn,
-        port: "80",
+        port: 80,
         protocol: "HTTP",
         defaultActions: [
             {
@@ -196,7 +205,7 @@ export function createLoadBalancers(
     // Public ALB HTTPS Listener
     const publicHttpsListener = new aws.lb.Listener("genesis3d-public-https-listener", {
         loadBalancerArn: publicAlb.arn,
-        port: "443",
+        port: 443,
         protocol: "HTTPS",
         certificateArn: ssl.certificate.arn,
         sslPolicy: "ELBSecurityPolicy-TLS-1-2-2017-01",
@@ -211,7 +220,7 @@ export function createLoadBalancers(
     // Internal ALB HTTP Listener
     const internalListener = new aws.lb.Listener("genesis3d-internal-listener", {
         loadBalancerArn: internalAlb.arn,
-        port: "80",
+        port: 80,
         protocol: "HTTP",
         defaultActions: [
             {
@@ -238,19 +247,8 @@ export function attachECSServices(
     loadBalancers: LoadBalancerResources,
     ecs: ECSResources
 ): void {
-    // Attach FastAPI service to internal target group
-    new aws.lb.TargetGroupAttachment("genesis3d-fastapi-attachment", {
-        targetGroupArn: loadBalancers.internalTargetGroup.arn,
-        targetId: ecs.fastapiService.id,
-        port: 8000,
-    });
-
-    // Attach Node.js service to public target group
-    new aws.lb.TargetGroupAttachment("genesis3d-nodejs-attachment", {
-        targetGroupArn: loadBalancers.publicTargetGroup.arn,
-        targetId: ecs.nodejsService.id,
-        port: 3000,
-    });
+    // ECS services will automatically register and deregister targets
+    // No manual target group attachments needed for ECS services
 }
 
 export function getLoadBalancerOutputs(loadBalancers: LoadBalancerResources): Record<string, pulumi.Output<any>> {
